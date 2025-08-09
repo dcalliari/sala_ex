@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SalaChat - Cliente de Teste</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+        }
+        input, select, textarea {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            box-sizing: border-box;
+        }
+        button {
+            background-color: #007bff;
+            color: white;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            margin-right: 10px;
+        }
+        button:hover {
+            background-color: #0056b3;
+        }
+        button:disabled {
+            background-color: #ccc;
+            cursor: not-allowed;
+        }
+        .messages {
+            border: 1px solid #ddd;
+            height: 300px;
+            overflow-y: auto;
+            padding: 10px;
+            background-color: #fafafa;
+            margin: 20px 0;
+        }
+        .message {
+            margin-bottom: 10px;
+            padding: 8px;
+            border-radius: 4px;
+            background-color: white;
+        }
+        .message.professor {
+            border-left: 4px solid #28a745;
+        }
+        .message.aluno {
+            border-left: 4px solid #007bff;
+        }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+        }
+        .status.connected {
+            background-color: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        .status.disconnected {
+            background-color: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        .status.info {
+            background-color: #d1ecf1;
+            color: #0c5460;
+            border: 1px solid #bee5eb;
+        }
+        .user-typing {
+            font-style: italic;
+            color: #666;
+            font-size: 0.9em;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>SalaChat - Cliente de Teste</h1>
+        
+        <div class="form-group">
+            <label for="accessCode">Código de Acesso:</label>
+            <input type="text" id="accessCode" placeholder="Ex: 2D1E43BD" value="2D1E43BD">
+        </div>
+
+        <div class="form-group">
+            <label for="userName">Seu Nome:</label>
+            <input type="text" id="userName" placeholder="Digite seu nome" value="João Teste">
+        </div>
+
+        <div class="form-group">
+            <label for="userRole">Seu Papel:</label>
+            <select id="userRole">
+                <option value="aluno">Aluno</option>
+                <option value="professor">Professor</option>
+            </select>
+        </div>
+
+        <button id="connectBtn" onclick="connect()">Conectar à Aula</button>
+        <button id="disconnectBtn" onclick="disconnect()" disabled>Desconectar</button>
+
+        <div id="status" class="status disconnected">
+            Desconectado
+        </div>
+
+        <div class="messages" id="messages">
+            <!-- Mensagens aparecerão aqui -->
+        </div>
+
+        <div id="typingIndicator" class="user-typing"></div>
+
+        <div class="form-group">
+            <label for="messageInput">Mensagem:</label>
+            <textarea id="messageInput" rows="3" placeholder="Digite sua mensagem..." disabled></textarea>
+        </div>
+
+        <button id="sendBtn" onclick="sendMessage()" disabled>Enviar Mensagem</button>
+        <button onclick="loadMessages()">Carregar Histórico</button>
+        <button onclick="validateAccess()">Validar Acesso</button>
+
+        <h3>API REST - Exemplos</h3>
+        <button onclick="testAPI('classes')">Listar Turmas</button>
+        <button onclick="testAPI('lessons')">Listar Aulas</button>
+        <button onclick="testAPI('users')">Listar Usuários</button>
+        <button onclick="testAPI('active-lessons')">Aulas Ativas</button>
+    </div>
+
+    <script>
+        // Phoenix Socket client simples
+        let socket = null;
+        let channel = null;
+        let currentLessonId = null;
+        let typingTimer = null;
+        let isTyping = false;
+
+        const statusEl = document.getElementById('status');
+        const messagesEl = document.getElementById('messages');
+        const connectBtn = document.getElementById('connectBtn');
+        const disconnectBtn = document.getElementById('disconnectBtn');
+        const sendBtn = document.getElementById('sendBtn');
+        const messageInput = document.getElementById('messageInput');
+        const typingIndicator = document.getElementById('typingIndicator');
+
+        function updateStatus(message, type = 'info') {
+            statusEl.textContent = message;
+            statusEl.className = `status ${type}`;
+        }
+
+        function addMessage(message, user = null, time = null) {
+            const messageEl = document.createElement('div');
+            messageEl.className = 'message';
+            
+            if (user && user.role) {
+                messageEl.classList.add(user.role);
+            }
+
+            const timeStr = time ? new Date(time).toLocaleTimeString() : new Date().toLocaleTimeString();
+            const userName = user ? user.name : 'Sistema';
+            
+            messageEl.innerHTML = `
+                <strong>${userName}</strong> <small>(${timeStr})</small><br>
+                ${message}
+            `;
+            
+            messagesEl.appendChild(messageEl);
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+
+        async function validateAccess() {
+            const accessCode = document.getElementById('accessCode').value;
+            
+            try {
+                const response = await fetch('/api/lessons/validate', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ access_code: accessCode })
+                });
+
+                const data = await response.json();
+                
+                if (response.ok) {
+                    currentLessonId = data.data.id;
+                    updateStatus(`Acesso válido! Aula: ${data.data.title}`, 'connected');
+                    addMessage(`Aula encontrada: ${data.data.title} (${data.data.class.name})`);
+                } else {
+                    updateStatus(`Erro: ${data.error}`, 'disconnected');
+                }
+            } catch (error) {
+                updateStatus(`Erro de conexão: ${error.message}`, 'disconnected');
+            }
+        }
+
+        function connect() {
+            const accessCode = document.getElementById('accessCode').value;
+            const userName = document.getElementById('userName').value;
+            const userRole = document.getElementById('userRole').value;
+
+            if (!accessCode || !userName) {
+                alert('Por favor, preencha o código de acesso e seu nome');
+                return;
+            }
+
+            updateStatus('Conectando...', 'info');
+
+            // Simular Phoenix Socket
+            socket = new WebSocket('ws://localhost:4000/socket/websocket');
+            
+            socket.onopen = function() {
+                updateStatus('WebSocket conectado, entrando na aula...', 'info');
+                
+                // Simular join no canal
+                joinChannel(accessCode, userName, userRole);
+            };
+
+            socket.onmessage = function(event) {
+                const data = JSON.parse(event.data);
+                handleSocketMessage(data);
+            };
+
+            socket.onclose = function() {
+                updateStatus('Desconectado', 'disconnected');
+                connectBtn.disabled = false;
+                disconnectBtn.disabled = true;
+                sendBtn.disabled = true;
+                messageInput.disabled = true;
+            };
+
+            socket.onerror = function(error) {
+                updateStatus('Erro de conexão', 'disconnected');
+                console.error('WebSocket error:', error);
+            };
+        }
+
+        function joinChannel(accessCode, userName, userRole) {
+            // Em uma implementação real, você usaria a biblioteca Phoenix.js
+            // Aqui vamos simular as mensagens
+            
+            const joinMessage = {
+                topic: `lesson:${currentLessonId || 'test'}`,
+                event: 'phx_join',
+                payload: {
+                    access_code: accessCode,
+                    user: {
+                        name: userName,
+                        role: userRole
+                    }
+                },
+                ref: Date.now().toString()
+            };
+
+            socket.send(JSON.stringify(joinMessage));
+        }
+
+        function handleSocketMessage(data) {
+            switch(data.event) {
+                case 'phx_reply':
+                    if (data.payload.status === 'ok') {
+                        updateStatus('Conectado à aula!', 'connected');
+                        connectBtn.disabled = true;
+                        disconnectBtn.disabled = false;
+                        sendBtn.disabled = false;
+                        messageInput.disabled = false;
+                        addMessage('Você entrou na aula');
+                    } else {
+                        updateStatus(`Erro: ${data.payload.response.reason}`, 'disconnected');
+                    }
+                    break;
+                    
+                case 'new_message':
+                    const msg = data.payload.message;
+                    addMessage(msg.content, msg.user, msg.sent_at);
+                    break;
+                    
+                case 'user_joined':
+                    addMessage(`${data.payload.user.name} entrou na aula`);
+                    break;
+                    
+                case 'user_left':
+                    addMessage(`${data.payload.user.name} saiu da aula`);
+                    break;
+                    
+                case 'user_typing':
+                    if (!data.payload.typing) {
+                        typingIndicator.textContent = '';
+                    } else {
+                        typingIndicator.textContent = `${data.payload.user_name} está digitando...`;
+                    }
+                    break;
+                    
+                case 'lesson_ended':
+                    addMessage('A aula foi encerrada');
+                    disconnect();
+                    break;
+            }
+        }
+
+        function sendMessage() {
+            const content = messageInput.value.trim();
+            if (!content || !socket) return;
+
+            const message = {
+                topic: `lesson:${currentLessonId || 'test'}`,
+                event: 'new_message',
+                payload: { content: content },
+                ref: Date.now().toString()
+            };
+
+            socket.send(JSON.stringify(message));
+            messageInput.value = '';
+        }
+
+        function disconnect() {
+            if (socket) {
+                socket.close();
+            }
+        }
+
+        async function loadMessages() {
+            if (!currentLessonId) {
+                alert('Primeiro valide o acesso para identificar a aula');
+                return;
+            }
+
+            try {
+                const response = await fetch(`/api/lessons/${currentLessonId}/messages`);
+                const data = await response.json();
+                
+                if (response.ok) {
+                    messagesEl.innerHTML = '';
+                    data.data.forEach(message => {
+                        addMessage(message.content, message.user, message.sent_at);
+                    });
+                } else {
+                    addMessage('Erro ao carregar histórico');
+                }
+            } catch (error) {
+                addMessage(`Erro: ${error.message}`);
+            }
+        }
+
+        async function testAPI(endpoint) {
+            let url;
+            switch(endpoint) {
+                case 'classes':
+                    url = '/api/classes';
+                    break;
+                case 'lessons':
+                    url = '/api/lessons';
+                    break;
+                case 'users':
+                    url = '/api/users';
+                    break;
+                case 'active-lessons':
+                    url = '/api/lessons-active';
+                    break;
+                default:
+                    return;
+            }
+
+            try {
+                const response = await fetch(url);
+                const data = await response.json();
+                
+                addMessage(`API ${endpoint}: ${JSON.stringify(data, null, 2)}`);
+            } catch (error) {
+                addMessage(`Erro na API ${endpoint}: ${error.message}`);
+            }
+        }
+
+        // Detectar quando o usuário está digitando
+        messageInput.addEventListener('input', function() {
+            if (!socket || !isTyping) {
+                isTyping = true;
+                sendTypingStatus(true);
+            }
+
+            clearTimeout(typingTimer);
+            typingTimer = setTimeout(() => {
+                isTyping = false;
+                sendTypingStatus(false);
+            }, 1000);
+        });
+
+        function sendTypingStatus(typing) {
+            if (!socket) return;
+
+            const message = {
+                topic: `lesson:${currentLessonId || 'test'}`,
+                event: 'typing',
+                payload: { typing: typing },
+                ref: Date.now().toString()
+            };
+
+            socket.send(JSON.stringify(message));
+        }
+
+        // Permitir envio com Enter
+        messageInput.addEventListener('keypress', function(e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        // Carregar dados iniciais
+        window.addEventListener('load', function() {
+            // Tentar validar acesso automaticamente se tiver código
+            const accessCode = document.getElementById('accessCode').value;
+            if (accessCode) {
+                validateAccess();
+            }
+        });
+    </script>
+</body>
+</html>
